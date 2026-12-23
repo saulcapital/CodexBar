@@ -496,10 +496,11 @@ struct TerminalAppTests {
             },
             runProcess: { executableURL, arguments in
                 await recorder.record(executableURL: executableURL, arguments: arguments)
-                if arguments.first == "new" {
-                    return #"{"session":4,"tab":10,"block":42}"#
+                switch arguments.first {
+                case "ls": return ternReadyList
+                case "new": return #"{"session":4,"tab":10,"block":42}"#
+                default: return ""
                 }
-                return ""
             },
             scheduleCleanup: { _, _ in Issue.record("cleanup should not be scheduled") })
 
@@ -515,6 +516,7 @@ struct TerminalAppTests {
         #expect(openConfiguration?.allowsRunningApplicationSubstitution == false)
         #expect(openConfiguration?.addsToRecentItems == false)
         #expect(calls.map(\.arguments) == [
+            ["ls", "--json"],
             ["new", "tab", "--cwd", home.path, "--json"],
             ["run", "42", "--", #"echo "hello""#],
             ["focus", "42"],
@@ -523,11 +525,11 @@ struct TerminalAppTests {
 
     @Test
     @MainActor
-    func `Tern cold launch opens the app before retrying tab creation`() async {
+    func `Tern cold launch waits for a session before creating one tab`() async {
         let home = Self.temporaryHome()
         let ternURL = URL(fileURLWithPath: "/Applications/Tern.app")
         let recorder = ProcessCallRecorder()
-        let newTabCounter = Counter()
+        let probeCounter = Counter()
         let sleepCounter = Counter()
         var openApplicationCount = 0
         let dependencies = TerminalLauncher.Dependencies(
@@ -542,14 +544,16 @@ struct TerminalAppTests {
             openApplication: { _, _ in openApplicationCount += 1 },
             runProcess: { executableURL, arguments in
                 await recorder.record(executableURL: executableURL, arguments: arguments)
-                if arguments.first == "new" {
-                    let attempt = await newTabCounter.increment()
-                    if attempt < 3 {
-                        throw TestLaunchError.failed
+                switch arguments.first {
+                case "ls":
+                    switch await probeCounter.increment() {
+                    case 1: throw TestLaunchError.failed
+                    case 2: return #"{"sessions":[],"detached":[]}"#
+                    default: return ternReadyList
                     }
-                    return #"{"session":1,"tab":2,"block":99}"#
+                case "new": return #"{"session":1,"tab":2,"block":99}"#
+                default: return ""
                 }
-                return ""
             },
             sleep: { _ in _ = await sleepCounter.increment() },
             scheduleCleanup: { _, _ in Issue.record("cleanup should not be scheduled") })
@@ -561,8 +565,9 @@ struct TerminalAppTests {
         #expect(openApplicationCount == 1)
         #expect(await sleepCounter.value() == 2)
         #expect(calls.map(\.arguments) == [
-            ["new", "tab", "--cwd", home.path, "--json"],
-            ["new", "tab", "--cwd", home.path, "--json"],
+            ["ls", "--json"],
+            ["ls", "--json"],
+            ["ls", "--json"],
             ["new", "tab", "--cwd", home.path, "--json"],
             ["run", "99", "--", "claude"],
             ["focus", "99"],
@@ -600,8 +605,9 @@ struct TerminalAppTests {
 
     @Test
     @MainActor
-    func `failed Tern run falls back to Terminal`() async {
+    func `Tern that never becomes ready falls back without creating a tab`() async {
         let ternURL = URL(fileURLWithPath: "/Applications/Tern.app")
+        let recorder = ProcessCallRecorder()
         var scripts: [String] = []
         let dependencies = TerminalLauncher.Dependencies(
             homeDirectory: Self.temporaryHome(),
@@ -612,10 +618,8 @@ struct TerminalAppTests {
                 return true
             },
             open: { _, _, _ in Issue.record("open URL should not run") },
-            runProcess: { _, arguments in
-                if arguments.first == "new" {
-                    return #"{"session":1,"tab":2,"block":42}"#
-                }
+            runProcess: { executableURL, arguments in
+                await recorder.record(executableURL: executableURL, arguments: arguments)
                 throw TestLaunchError.failed
             },
             scheduleCleanup: { _, _ in Issue.record("cleanup should not be scheduled") })
@@ -624,7 +628,71 @@ struct TerminalAppTests {
 
         #expect(result == .fallback)
         #expect(scripts.count == 1)
-        #expect(scripts[0].contains(#"tell application "Terminal""#))
+        #expect(await recorder.calls().allSatisfy { $0.arguments == ["ls", "--json"] })
+    }
+
+    @Test(arguments: [nil, "", "42", #"{"session":1,"tab":2}"#])
+    @MainActor
+    func `failed or undecodable Tern tab reply falls back after one attempt`(reply: String?) async {
+        let ternURL = URL(fileURLWithPath: "/Applications/Tern.app")
+        let recorder = ProcessCallRecorder()
+        var scripts: [String] = []
+        let dependencies = TerminalLauncher.Dependencies(
+            homeDirectory: Self.temporaryHome(),
+            applicationURL: { $0 == TerminalApp.tern.bundleIdentifier ? ternURL : nil },
+            identifier: { UUID() },
+            executeAppleScript: {
+                scripts.append($0)
+                return true
+            },
+            open: { _, _, _ in Issue.record("open URL should not run") },
+            runProcess: { executableURL, arguments in
+                await recorder.record(executableURL: executableURL, arguments: arguments)
+                if arguments.first == "ls" { return ternReadyList }
+                guard let reply else { throw TestLaunchError.failed }
+                return reply
+            },
+            scheduleCleanup: { _, _ in Issue.record("cleanup should not be scheduled") })
+
+        let result = await TerminalLauncher(dependencies: dependencies).launch(.tern, command: "claude")
+
+        #expect(result == .fallback)
+        #expect(scripts.count == 1)
+        #expect(await recorder.calls().map(\.arguments.first) == ["ls", "new"])
+    }
+
+    @Test
+    @MainActor
+    func `failed Tern run shows the tab instead of running the command again`() async {
+        let ternURL = URL(fileURLWithPath: "/Applications/Tern.app")
+        let recorder = ProcessCallRecorder()
+        var openApplicationCount = 0
+        let dependencies = TerminalLauncher.Dependencies(
+            homeDirectory: Self.temporaryHome(),
+            applicationURL: { $0 == TerminalApp.tern.bundleIdentifier ? ternURL : nil },
+            identifier: { UUID() },
+            executeAppleScript: { _ in
+                Issue.record("AppleScript should not run")
+                return false
+            },
+            open: { _, _, _ in Issue.record("open URL should not run") },
+            openApplication: { _, _ in openApplicationCount += 1 },
+            runProcess: { executableURL, arguments in
+                await recorder.record(executableURL: executableURL, arguments: arguments)
+                switch arguments.first {
+                case "ls": return ternReadyList
+                case "new": return #"{"session":1,"tab":2,"block":42}"#
+                case "run": throw TestLaunchError.failed
+                default: return ""
+                }
+            },
+            scheduleCleanup: { _, _ in Issue.record("cleanup should not be scheduled") })
+
+        let result = await TerminalLauncher(dependencies: dependencies).launch(.tern, command: "claude")
+
+        #expect(result == .selected)
+        #expect(openApplicationCount == 1)
+        #expect(await recorder.calls().map(\.arguments.first) == ["ls", "new", "run", "focus"])
     }
 
     @Test(arguments: [TerminalApp.iTerm, .rex])
@@ -716,6 +784,8 @@ private final class UUIDSequence {
 private enum TestLaunchError: Error {
     case failed
 }
+
+private let ternReadyList = #"{"sessions":[{"id":1,"name":"Default","shown":true,"tabs":[]}],"detached":[]}"#
 
 private actor ProcessCallRecorder {
     struct Call: Equatable, Sendable {

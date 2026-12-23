@@ -333,9 +333,9 @@ struct TerminalLauncher {
         configuration.addsToRecentItems = false
 
         var didLaunchApplication = false
-        var blockID = await self.createTernTab(executableURL: executableURL)
+        var isReady = await self.isTernReady(executableURL: executableURL)
 
-        if blockID == nil {
+        if !isReady {
             do {
                 try await self.dependencies.openApplication(applicationURL, configuration)
                 didLaunchApplication = true
@@ -346,17 +346,27 @@ struct TerminalLauncher {
 
             for _ in 0..<Self.ternStartupAttempts {
                 await self.dependencies.sleep(Self.ternStartupPollInterval)
-                if let createdBlockID = await self.createTernTab(executableURL: executableURL) {
-                    blockID = createdBlockID
-                    break
-                }
+                isReady = await self.isTernReady(executableURL: executableURL)
+                if isReady { break }
             }
         }
 
-        guard let blockID else {
+        guard isReady else {
             CodexBarLog.logger(LogCategories.terminal).error(
-                "Failed to open Tern tab",
+                "Tern did not become ready",
                 metadata: ["terminal": terminal.rawValue])
+            return false
+        }
+
+        // Creating a tab is never retried: a failed or undecodable reply may still have opened one.
+        let blockID: UInt64
+        do {
+            let stdout = try await self.dependencies.runProcess(
+                executableURL,
+                ["new", "tab", "--cwd", self.dependencies.homeDirectory.path, "--json"])
+            blockID = try JSONDecoder().decode(TernNewTabResponse.self, from: Data(stdout.utf8)).block
+        } catch {
+            Self.logLaunchError(error, terminal: terminal)
             return false
         }
 
@@ -365,8 +375,9 @@ struct TerminalLauncher {
                 executableURL,
                 ["run", String(blockID), "--", command])
         } catch {
+            // Tern may have typed the command before failing, so falling back could run it twice.
+            // Show the tab instead.
             Self.logLaunchError(error, terminal: terminal)
-            return false
         }
 
         _ = try? await self.dependencies.runProcess(executableURL, ["focus", String(blockID)])
@@ -380,16 +391,23 @@ struct TerminalLauncher {
         return true
     }
 
-    private func createTernTab(executableURL: URL) async -> UInt64? {
-        guard let stdout = try? await self.dependencies.runProcess(
-            executableURL,
-            ["new", "tab", "--cwd", self.dependencies.homeDirectory.path, "--json"])
-        else { return nil }
-        return try? JSONDecoder().decode(TernNewTabResponse.self, from: Data(stdout.utf8)).block
+    /// `tern ls` neither starts the daemon nor creates anything; it fails while no daemon runs.
+    /// A daemon without a session refuses new tabs, so it is not ready either.
+    private func isTernReady(executableURL: URL) async -> Bool {
+        guard let stdout = try? await self.dependencies.runProcess(executableURL, ["ls", "--json"]),
+              let list = try? JSONDecoder().decode(TernSessionList.self, from: Data(stdout.utf8))
+        else { return false }
+        return !list.sessions.isEmpty
     }
 
-    private static let ternStartupAttempts = 15
+    private static let ternStartupAttempts = 50
     private static let ternStartupPollInterval: Duration = .milliseconds(200)
+
+    private struct TernSessionList: Decodable {
+        struct Session: Decodable {}
+
+        let sessions: [Session]
+    }
 
     private struct TernNewTabResponse: Decodable {
         let block: UInt64
