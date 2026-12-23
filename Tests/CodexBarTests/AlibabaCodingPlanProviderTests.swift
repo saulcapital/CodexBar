@@ -617,8 +617,12 @@ struct AlibabaCodingPlanFallbackTests {
         let session = AlibabaCodingPlanCookieImporter.SessionInfo(cookies: cookies, sourceLabel: "Synthetic")
         try KeychainCacheStore.withServiceOverrideForTesting("coding-plan-\(UUID().uuidString)") {
             try KeychainCacheStore.withImplicitTestStoreForTesting {
-                CookieHeaderCache.store(
-                    provider: .alibaba, cookieHeader: "login_aliyunid_ticket=mixed", sourceLabel: "Old")
+                let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: base) }
+                CookieHeaderCache.withLegacyBaseURLOverrideForTesting(base) {
+                    CookieHeaderCache.store(
+                        provider: .alibaba, cookieHeader: "login_aliyunid_ticket=mixed", sourceLabel: "Old")
+                }
                 for region in AlibabaCodingPlanAPIRegion.allCases {
                     let settings = ProviderSettingsSnapshot.make(alibaba: .init(
                         cookieSource: .auto, manualCookieHeader: nil, apiRegion: region))
@@ -840,6 +844,27 @@ struct AlibabaCodingPlanRegionTests {
 
 @Suite(.serialized)
 struct AlibabaCodingPlanUsageFetcherRequestTests {
+    @Test
+    func `login redirects reject only web sessions`() async {
+        let transport = ProviderHTTPTransportStub { request in
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(
+                url: url,
+                statusCode: 302,
+                httpVersion: nil,
+                headerFields: ["Location": "https://passport.alibabacloud.com/login"]))
+            return (Data(), response)
+        }
+        await #expect(throws: AlibabaCodingPlanUsageError.loginRequired) {
+            try await AlibabaCodingPlanUsageFetcher.fetchUsage(
+                cookieHeader: "sec_token=fixture", region: .chinaMainland, environment: [:], transport: transport)
+        }
+        await #expect(throws: AlibabaCodingPlanUsageError.apiError("HTTP 302")) {
+            try await AlibabaCodingPlanUsageFetcher.fetchUsage(
+                apiKey: "fixture", region: .chinaMainland, environment: [:], transport: transport)
+        }
+    }
+
     @Test
     func `api401 maps to invalid credentials`() async {
         let transport = ProviderHTTPTransportHandler { request in

@@ -3,6 +3,12 @@ import Foundation
 import FoundationNetworking
 #endif
 
+extension HTTPURLResponse {
+    var isAlibabaLoginRedirect: Bool {
+        self.isLoginRedirect(to: ["signin.aliyun.com", "account.aliyun.com", "passport.alibabacloud.com"])
+    }
+}
+
 /// Redirect policy for Aliyun OneConsole sessions with distinct dashboard and API cookie scopes.
 ///
 /// Trusted dashboard/API redirects receive the matching cookie header. Cross-origin
@@ -40,20 +46,26 @@ public struct OneConsoleCookieRouting: Sendable {
 
         let sourceURL = response.url ?? originalURL
         guard Self.isHTTPSWithoutUserInfo(sourceURL) else { return nil }
+        let targetsAPI = Self.isSameOrigin(redirectedURL, self.apiURL)
+        let targetsDashboard = Self.isSameOrigin(redirectedURL, self.dashboardURL)
+        guard targetsAPI || targetsDashboard else { return Self.sanitizedNavigation(from: redirected) }
+        // Stop an external login host from restoring credentials through a chain of return redirects.
+        guard Self.isSameOrigin(sourceURL, self.apiURL) || Self.isSameOrigin(sourceURL, self.dashboardURL)
+        else { return nil }
         let acceptsHTML = original.value(forHTTPHeaderField: "Accept")?.contains("text/html") == true
         var routed = redirected
         if !Self.isSameOrigin(sourceURL, redirectedURL) {
             guard let sanitized = Self.sanitizedNavigation(from: redirected) else { return nil }
             routed = sanitized
         }
-        if Self.isSameOrigin(redirectedURL, self.apiURL),
+        if targetsAPI,
            redirectedURL.path == self.apiURL.path,
            !acceptsHTML
         {
             routed.setValue(self.apiCookieHeader, forHTTPHeaderField: "Cookie")
             return routed
         }
-        if Self.isSameOrigin(redirectedURL, self.dashboardURL) {
+        if targetsDashboard {
             routed.setValue(self.dashboardCookieHeader, forHTTPHeaderField: "Cookie")
             return routed
         }

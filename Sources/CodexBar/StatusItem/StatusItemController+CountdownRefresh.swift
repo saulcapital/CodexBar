@@ -8,7 +8,9 @@ extension StatusItemController {
         self.menuBarCountdownRefreshTask?.cancel()
         self.menuBarCountdownRefreshTask = nil
 
-        var delays: [TimeInterval] = []
+        var delays = self.codexPinDisplays.values.compactMap { display in
+            display.nextReset.map { max(0, $0.timeIntervalSince(now)) + Self.menuBarCountdownRefreshEpsilon }
+        }
         let providers = self.menuBarRefreshProviders(mergeIcons: self.shouldMergeIcons)
         let displayMode = self.settings.menuBarDisplayMode
         let refreshLegacyResets = self.settings.menuBarShowsBrandIconWithPercent
@@ -42,7 +44,7 @@ extension StatusItemController {
             guard refreshLegacyResets, let builtIn = provider.firstPartyProvider else { continue }
             let resetDates = self.menuBarDisplayedResetDates(for: builtIn, now: now)
             switch self.settings.resetTimeDisplayStyle {
-            case .countdown:
+            case .countdown, .combined:
                 countdownResetDates.append(contentsOf: resetDates)
             case .absolute:
                 absoluteResetDates.append(contentsOf: resetDates)
@@ -157,7 +159,10 @@ extension StatusItemController {
         if mergeIcons {
             return [self.primaryProviderForUnifiedIcon()]
         }
-        return UsageProvider.allCases.filter(self.isVisible).map(\.instanceID)
+        if self.store.debugForceAnimation { return UsageProvider.allCases.map(\.instanceID) }
+        let visible = Set(self.menuBarEligibleProviders())
+        if visible.isEmpty { return self.fallbackProvider.map { [$0.instanceID] } ?? [] }
+        return UsageProvider.allCases.filter(visible.contains).map(\.instanceID)
     }
 
     private func menuBarObservesCodexReset(providers: [UsageProvider]) -> Bool {

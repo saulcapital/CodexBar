@@ -168,13 +168,16 @@ public struct ProviderCredentialAdapter: Sendable {
             return diagnosticSummary(account, config, environment, settings)
         }
         var modes = account == nil ? [] : ["tokenAccount"]
-        if config?.sanitizedAPIKey != nil || config?.sanitizedSecretKey != nil {
+        // Adapters with a separate manual token slot can repurpose both generic fields for login.
+        if self.manualTokenField == nil, config?.sanitizedAPIKey != nil || config?.sanitizedSecretKey != nil {
             modes.append("api")
         }
         for mode in self.authDetector(environment, settings) where !modes.contains(mode) {
             modes.append(mode)
         }
-        if config?.sanitizedCookieHeader != nil, !modes.contains("web") {
+        let tokenField = self.manualTokenField ?? \ProviderConfig.cookieHeader
+        let active = self.manualTokenField == nil || (config?.cookieSource ?? .manual) == .manual
+        if active, SettingsValue.cleaned(config?[keyPath: tokenField]) != nil, !modes.contains("web") {
             modes.append("web")
         }
         return ProviderDiagnosticAuthSummary(configured: !modes.isEmpty, modes: modes)
@@ -269,6 +272,7 @@ extension ProviderCredentialAdapter {
         environmentHasValue: @escaping @Sendable ([String: String]) -> Bool = { _ in false },
         resolve: @escaping @Sendable ([String: String]) -> String?,
         tokenAccountSupport: TokenAccountSupport? = nil,
+        authDetector: AuthDetector? = nil,
         usesRegion: Bool = false,
         configValidator: @escaping ConfigValidator = { _ in [] },
         missingCredentialMessage: MissingCredentialMessage? = nil,
@@ -291,7 +295,7 @@ extension ProviderCredentialAdapter {
                 return ProviderTokenResolution(token: token, source: .environment)
             },
             tokenAccountSupport: tokenAccountSupport,
-            authDetector: { environment, _ in resolve(environment) == nil ? [] : ["api"] },
+            authDetector: authDetector ?? { environment, _ in resolve(environment) == nil ? [] : ["api"] },
             configValidator: configValidator,
             missingCredentialMessage: missingCredentialMessage,
             accountEnvironmentOverride: accountEnvironmentOverride,

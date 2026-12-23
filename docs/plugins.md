@@ -385,6 +385,8 @@ so portable third-party plugins must use the host helpers below instead of ECMA-
   symbols and decimal half-even rounding. For USD, `49.585` becomes `$49.58`, `-0.0` becomes `-$0.00`, and `1e-7`
   becomes `$0.00`; CNY uses `CN¥`. No JavaScript `Intl` implementation is required.
 - `ctx.jwt.decode(token)` decodes (but does not authenticate) a JWT JSON payload.
+- `ctx.finiteNumber(value)` accepts finite numbers and nonblank strings that convert to finite numbers.
+  Other inputs return `undefined`, including booleans, arrays and null.
 - `ctx.pct(used, limit)` returns a finite percentage clamped to 0–100; non-positive limits map to 100.
 - `ctx.isDetailLabel(value)` checks the native provider-detail label rules, including whitespace and Unicode character limits; it performs no I/O and returns false for non-strings.
 
@@ -416,6 +418,8 @@ cross-process locking. Removing the source file manually does not delete state. 
 cookies, and tokens belong in secure settings. Storage does not alter `ctx.cache` or the settings `persist` allowlist.
 
 Bundled first-party providers that have cut over to JavaScript use the shared runtime's 20-second hung-script watchdog.
+If a bundled strategy receives a nonpositive or nonfinite timeout, it uses that default. Positive provider-specific
+budgets and the separate HTTP request limits still apply.
 Default API plugin descriptors retain a strategy for each declared timeout, reusing its initialized runtime across
 refreshes. Each fetch still reads current settings and credentials and requests fresh usage. Overlapping fetches use
 separate temporary runtimes so one account cannot consume another account's fetch deadline. Web strategies keep
@@ -773,8 +777,10 @@ cookie. This never forwards the first host's cookie to its sibling and never per
 Qwen Cloud's cross-origin dashboard navigation remains outside this contract.
 
 Bundled plugins that declare multiple cookie domains use separate Keychain-backed cache scopes for each requested
-domain under the default header policy. Single-domain plugins retain their existing provider cache. Automatic imports query only the requested domain;
-the default browser is Chrome, with existing provider browser-order overrides preserved. Manual headers bypass the
+domain under the default header policy. Single-domain plugins retain their existing provider cache.
+Declare the request host and any shared parents, then ask for the request host. The broker treats a declared
+parent of another cookie domain as a discovery scope only and refuses raw headers for it before cache access.
+Use request-URL cookie selection for sites that need both hosts as destinations. Manual headers bypass the
 cache and browser import, and Off fails before either is accessed.
 
 Call `ctx.browser.rejectCookie(domain)` after the server rejects a session. The host checks the declared domain and
@@ -799,7 +805,8 @@ Bundled scripts own requests, error classification, and snapshot mapping; Swift 
 | [Moonshot](moonshot.md) | `moonshot.ts` runs on both engines. Swift resolves the regional credential and `BASE_URL`; the script validates fixed International/China origins and uses `ctx.format.currency` for identity-only balance/deficit text. |
 | [DeepInfra](deepinfra.md) | Both engines require both billing GETs, preserve prepaid deductions and monthly cents conversion, and retry transient failures once. |
 | [ZenMux](zenmux.md) | Both engines require subscription quotas. Optional USD PAYG enrichment failures preserve quotas except for credential rejection and cancellation. |
-| [Atlas Cloud](atlascloud.md), [Vercel AI Gateway](vercel.md) | Fixed-origin bearer GETs return account/team balances as generic details without quota windows. Scripts classify HTTP failures; the host bounds retries. |
+| [Atlas Cloud](atlascloud.md) | Fixed-origin bearer GET returns the account balance as generic details without quota windows. Script classifies HTTP failures; the host bounds retries. |
+| [Vercel AI Gateway](vercel.md) | Fixed-origin bearer GET returns team credits and optional Token Pass details; a present Token Pass 5-hour window is the primary quota. Script classifies HTTP failures; the host bounds retries. |
 | [GitKraken AI](gitkraken.md) | First-party bearer GET with optional organization scope returns generic weekly windows/details. |
 | [Charm Hyper](hyper.md) | Declared-domain cookies read the signed-in Hyper dashboard; a secure API key reaches the fixed credits endpoint. TypeScript owns session preference, API fallback, errors, and HC balance parsing. |
 | [Zed](zed.md) | Swift discovers editor settings and Keychain credentials. Opt-in browser billing uses only the declared `zed.dev` cookie session, never editor credentials. |
@@ -882,3 +889,6 @@ needs OAuth, so the provider is web-only. A changed response shape fails parsing
 
 [Higgsfield](higgsfield.md) reads the selected workspace’s plan credits with one bearer GET. Its native adapter
 reads the existing Higgsfield CLI session and leaves sign-in, workspace selection and renewal to the CLI.
+
+[Proton Lumo](lumo.md) reads the API credit balance with a Lumo Code file login or one manual AUTH cookie.
+The adapter passes only the session UID and token as secrets. Lumo Code retains control of renewal.

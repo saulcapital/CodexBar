@@ -611,7 +611,7 @@ final class UsageStore {
 
     /// Enabled providers without availability filtering. Used for display (switcher, merge-icons).
     func enabledProvidersForDisplay() -> [ProviderInstanceID] {
-        self.settings.enabledProvidersOrdered(metadataByProvider: self.providerMetadata)
+        self.settings.enabledProviderOrder
     }
 
     /// Providers that should actually participate in background refresh/status/token work.
@@ -1472,7 +1472,10 @@ extension UsageStore {
         self.lastTokenFetchAt[provider.instanceID] = now
         self.lastTokenFetchScope[provider.instanceID] = costScopeSignature
         self.tokenRefreshInFlight.insert(provider.instanceID)
-        defer { self.tokenRefreshInFlight.remove(provider.instanceID) }
+        defer {
+            self.tokenRefreshInFlight.remove(provider.instanceID)
+            self.scheduleMemoryPressureRelief()
+        }
 
         if let override = self._test_tokenUsageRefreshOverride {
             await override(provider, force)

@@ -23,8 +23,11 @@ public enum DoubaoProviderDescriptor {
             environmentKeysToScrub: DoubaoSettingsReader.apiKeyEnvironmentKeys
                 + DoubaoSettingsReader.accessKeyIDEnvironmentKeys
                 + DoubaoSettingsReader.secretAccessKeyEnvironmentKeys),
-        authDetector: { environment, _ in
-            DoubaoSettingsReader.apiKey(environment: environment) == nil ? [] : ["api"]
+        diagnosticSummary: { account, config, environment, _ in
+            var modes = account == nil ? [] : ["tokenAccount"]
+            let resolved = account == nil ? Self.applyCredentialConfig(base: environment, config: config) : environment
+            if Self.hasConfiguredAPICredentials(environment: resolved) { modes.append("api") }
+            return ProviderDiagnosticAuthSummary(configured: !modes.isEmpty, modes: modes)
         },
         selectedAccountSourceModeResolver: { base, account, _ in account == nil ? base : .api })
 
@@ -111,6 +114,11 @@ public enum DoubaoProviderDescriptor {
         let accessKeyID = apiKey ?? DoubaoSettingsReader.accessKeyID(environment: base)
         let secretAccessKey = config.sanitizedSecretKey ?? DoubaoSettingsReader.secretAccessKey(environment: base)
         if let accessKeyID, let secretAccessKey {
+            if apiKey != nil || config.sanitizedSecretKey != nil {
+                for key in DoubaoSettingsReader.apiKeyEnvironmentKeys {
+                    environment.removeValue(forKey: key)
+                }
+            }
             environment[DoubaoSettingsReader.accessKeyIDEnvironmentKeys[0]] = accessKeyID
             environment[DoubaoSettingsReader.secretAccessKeyEnvironmentKeys[0]] = secretAccessKey
             let region = config.sanitizedRegion

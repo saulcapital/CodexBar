@@ -16,8 +16,9 @@ endpoints.
 ## Data sources
 
 1. **Optional API key** supplied via `DEEPSEEK_API_KEY` / `DEEPSEEK_KEY`, or selected from DeepSeek token accounts in `~/.codexbar/config.json`.
-   Auto uses the API balance path when a key is configured, including on Linux. Explicit Web mode
-   still requires macOS browser support; an API key alone does not provide detailed website usage.
+   Auto uses the API balance path when a key is configured, including on Linux. An API key alone
+   does not provide detailed website usage. Without an API key, Linux Auto and Web can use an explicit
+   Platform token. Browser profile discovery requires macOS.
 2. **API-key balance endpoint**
    - `GET https://api.deepseek.com/user/balance`
    - Request headers: `Authorization: Bearer <api key>`, `Accept: application/json`
@@ -34,7 +35,9 @@ endpoints.
      and `.../usage/cost?...` if the per-key endpoints fail.
    - Daily buckets use Gregorian dates at the current fixed UTC offset in seconds, matching the API across daylight-saving transitions. Monthly fallback keeps
      Gregorian UTC month selection and date parsing, and is labeled **This month**, not **Last 30 days**.
-   - Cancellation stops enrichment without starting monthly fallback requests.
+   - Cancellation and rejected Platform credentials stop enrichment without starting monthly fallback requests.
+   - Monthly fallback skips empty currency blocks and retains signed adjustments, including zero-net months.
+     When multiple currencies report costs, USD takes priority.
    - Request headers: `Authorization: Bearer <platform userToken>`, `Accept: application/json`, `x-client-platform: web`
    - These are private dashboard endpoints rather than documented public API endpoints and may change without notice.
 

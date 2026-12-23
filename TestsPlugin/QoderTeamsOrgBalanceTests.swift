@@ -39,6 +39,61 @@ struct QoderTeamsOrgBalanceTests {
     }
 
     @Test(arguments: BundledPluginTestSupport.engines)
+    func `Enterprise user in Qoder display mode uses the organization package`(
+        engine: ProviderPluginEngineKind) async throws
+    {
+        let requests = RequestLog()
+        let runtime = try Self.runtime(
+            engine: engine,
+            presentation: Self.reply(Self.enterpriseOrganizationJSON),
+            requests: requests)
+        let usage = try await Self.fetch(runtime, invalidations: Counter())
+
+        #expect(usage.primary?.usedPercent == 100)
+        #expect(usage.primary?.resetsAt == Date(timeIntervalSince1970: 1_798_732_800))
+        let balance = try #require(usage.secondary)
+        #expect(abs(balance.usedPercent - 2500.0 / 6000 * 100) < 0.000_001)
+        #expect(balance.resetDescription == "2,500 / 6,000 credits")
+        #expect(requests.value.map(\.url?.path) == [
+            "/api/v2/me/usages/big_model_credits", "/sash/api/v2/me/usage",
+        ])
+    }
+
+    @Test(arguments: BundledPluginTestSupport.engines, [0, -1])
+    func `Zero or negative refreshAt falls back to expiresAt`(
+        engine: ProviderPluginEngineKind,
+        refreshAt: Int) async throws
+    {
+        let payload = Self.organizationJSON
+            .replacingOccurrences(of: "\"refreshAt\": 1800000000000", with: "\"refreshAt\": \(refreshAt)")
+            .replacingOccurrences(of: "\"expiresAt\": 1800000000000", with: "\"expiresAt\": 1798732800000")
+        let runtime = try Self.runtime(
+            engine: engine,
+            presentation: Self.reply(payload),
+            requests: RequestLog())
+        let usage = try await Self.fetch(runtime, invalidations: Counter())
+
+        #expect(usage.primary?.resetsAt == Date(timeIntervalSince1970: 1_798_732_800))
+    }
+
+    @Test(arguments: BundledPluginTestSupport.engines, [0, -1])
+    func `Zero or negative nextResetAt omits bogus epoch reset date`(
+        engine: ProviderPluginEngineKind,
+        nextResetAt: Int) async throws
+    {
+        let member = Self.nonzeroMemberJSON
+            .replacingOccurrences(of: "\"nextResetAt\": 1800000000000", with: "\"nextResetAt\": \(nextResetAt)")
+        let runtime = try Self.runtime(
+            engine: engine,
+            presentation: Self.reply(Self.organizationJSON),
+            member: member,
+            requests: RequestLog())
+        let usage = try await Self.fetch(runtime, invalidations: Counter())
+
+        #expect(usage.primary?.resetsAt == nil)
+    }
+
+    @Test(arguments: BundledPluginTestSupport.engines)
     func `Non-empty member skips the supplemental request`(
         engine: ProviderPluginEngineKind) async throws
     {
@@ -207,7 +262,9 @@ struct QoderTeamsOrgBalanceTests {
             requests: requests)
         let origin = "https://qoder.com.cn"
         let usage = try await runtime.fetchUsage(
-            settings: ["REQUEST_TIMEOUT": "1"], now: Self.now, cookieSource: .manual,
+            settings: ["REQUEST_TIMEOUT": "1"],
+            now: Self.now,
+            cookieSource: .manual,
             cookieSessionResolver: { domain, cachedOnly in
                 guard !cachedOnly, domain == "qoder.com.cn" else { return nil }
                 return .init(header: "session=fixture", source: "manual", origin: origin)
@@ -288,7 +345,10 @@ struct QoderTeamsOrgBalanceTests {
         ] {
             let requests = RequestLog()
             let runtime = try Self.runtime(
-                engine: engine, presentation: Self.enterprise, shared: Self.shared, clockOffsets: offsets,
+                engine: engine,
+                presentation: Self.enterprise,
+                shared: Self.shared,
+                clockOffsets: offsets,
                 requests: requests)
             let usage = try await Self.fetch(runtime, invalidations: Counter())
 
@@ -455,6 +515,27 @@ struct QoderTeamsOrgBalanceTests {
           "available": true
         },
         "isPlanQuotaProrated": false
+      }
+    }
+    """
+
+    private static let enterpriseOrganizationJSON = """
+    {
+      "displayMode": "qoder",
+      "qoderUsage": {
+        "userType": "enterprise",
+        "expiresAt": 1798732800000,
+        "userQuota": null,
+        "addOnQuota": null,
+        "orgResourcePackage": {
+          "total": 6000,
+          "used": 2500,
+          "remaining": 3500,
+          "percentage": 42,
+          "unit": "credits",
+          "available": true,
+          "cap": 6000
+        }
       }
     }
     """
